@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>블로그 그림 키트</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!--
+  블로그 첨부용 그래프·표를 한 파일로 그리는 도구 (외부 라이브러리 없음, 오프라인 동작).
+  사용법: visuals/README.md 참고.
+  - 브라우저로 이 파일을 열고 주소 뒤에 ?spec=<JSON을 encodeURIComponent 한 값> 또는 #<같은 값> 을 붙이거나,
+    페이지에서 window.renderSpec(spec) 을 호출하면 #stage 안에 그림이 그려집니다.
+  - 완성된 그림은 #stage 요소만 캡처해 PNG로 저장합니다 (권장 배율 2x).
+-->
+<style>
+  :root { --ink:#1f2328; --sub:#5b6470; --line:#d8dde3; --paper:#ffffff; --accent:#d9480f; --accent2:#1c7ed6; --good:#2b8a3e; --muted:#adb5bd; --hl:#fff3bf; }
+  body { margin:0; background:#eef1f4; font-family:"Pretendard","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif; color:var(--ink); }
+  #stage { display:inline-block; margin:0; background:var(--paper); color:var(--ink); vertical-align:top; }
+  .t-notebook #stage, #stage.t-notebook { background:#fffdf6 repeating-linear-gradient(0deg, transparent 0 31px, #e9eef5 31px 32px); }
+  .t-dark { --ink:#f1f3f5; --sub:#adb5bd; --line:#3b4148; --paper:#1e2227; --muted:#5c636a; --hl:#5c4a00; }
+  .frame { padding:36px 44px 30px; box-sizing:border-box; }
+  .title { font-size:30px; font-weight:800; letter-spacing:-0.6px; margin:0 0 6px; line-height:1.35; }
+  .subtitle { font-size:19px; color:var(--sub); margin:0 0 20px; line-height:1.5; }
+  .source { font-size:15px; color:var(--sub); margin-top:16px; line-height:1.5; }
+  .source b { color:var(--ink); font-weight:600; }
+  .marker { background:linear-gradient(transparent 55%, var(--hl) 55%); padding:0 2px; }
+  svg text { font-family:inherit; }
+  /* 비교표 */
+  table.kt { border-collapse:separate; border-spacing:0; width:100%; font-size:21px; }
+  table.kt th { text-align:left; font-weight:700; color:var(--sub); font-size:17px; padding:10px 14px; border-bottom:2px solid var(--ink); }
+  table.kt td { padding:13px 14px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  table.kt td.num, table.kt th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  table.kt tr.hl td { background:var(--hl); font-weight:700; }
+  table.kt tr.total td { border-top:2px solid var(--ink); font-weight:800; }
+  table.kt td.dim { color:var(--muted); text-decoration:line-through; }
+  .circle { position:relative; display:inline-block; }
+  .circle::after { content:""; position:absolute; left:-12px; right:-12px; top:-8px; bottom:-8px; border:3px solid var(--accent); border-radius:50%; transform:rotate(-3deg); }
+  .note-row { display:flex; gap:16px; margin-top:18px; flex-wrap:wrap; }
+  .sticky { background:#fff3bf; color:#3b3000; padding:14px 18px; font-size:18px; line-height:1.55; box-shadow:0 2px 0 #e8d77a; transform:rotate(-1deg); max-width:520px; }
+  .sticky b { color:#b35900; }
+  /* 계산 메모 */
+  .calc { font-size:23px; line-height:1.9; }
+  .calc .ln { display:flex; gap:14px; align-items:baseline; }
+  .calc .k { color:var(--sub); min-width:30px; font-size:18px; }
+  .calc .eq { font-variant-numeric:tabular-nums; }
+  .calc .res { font-weight:800; color:var(--accent); }
+  .calc .why { color:var(--sub); font-size:17px; margin-left:44px; margin-top:-6px; }
+  .calc hr { border:0; border-top:2px dashed var(--line); margin:10px 0; }
+  /* 타임라인 */
+  .badge { display:inline-block; font-size:15px; padding:3px 10px; border-radius:999px; background:var(--ink); color:var(--paper); margin-left:8px; vertical-align:middle; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script>
+(function () {
+  "use strict";
+  const NS = "http://www.w3.org/2000/svg";
+  const fmt = (n, d = 0) => (n == null || isNaN(n) ? "" : Number(n).toLocaleString("ko-KR", { maximumFractionDigits: d, minimumFractionDigits: d }));
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const css = (name) => getComputedStyle(document.getElementById("stage")).getPropertyValue(name).trim();
+  function el(tag, attrs = {}, parent) {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) if (v != null) e.setAttribute(k, v);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  function txt(parent, x, y, s, a = {}) {
+    const t = el("text", Object.assign({ x, y, "font-size": 18, fill: css("--ink") }, a), parent);
+    t.textContent = s;
+    return t;
+  }
+  function svgBox(w, h) { return el("svg", { width: w, height: h, viewBox: `0 0 ${w} ${h}` }); }
+  function niceMax(v) { const p = Math.pow(10, Math.floor(Math.log10(v || 1))); for (const m of [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (m * p >= v) return m * p; return 10 * p; }
+  const unitFmt = (spec) => (v) => (spec.unit === "%" ? fmt(v, spec.decimals ?? 2) + "%" : fmt(v, spec.decimals ?? 0) + (spec.unit ? spec.unit : ""));
+  // 손으로 그린 듯한 화살표(곡선) 주석
+  function callout(svg, fromX, fromY, toX, toY, label, color) {
+    // 글자는 (fromX, fromY) 위에 쓰고, 화살표는 글자 오른쪽 끝에서 가로로 나간 뒤 대상 쪽으로 꺾여 내려옴
+    const c = color || css("--accent");
+    const lines = String(label).split("\n");
+    lines.forEach((ln, i) => txt(svg, fromX, fromY - (lines.length - 1 - i) * 24, ln, { "font-size": 19, "font-weight": 700, fill: c }));
+    const tw = Math.max(...lines.map((s) => s.length)) * 17;
+    const sx = fromX + tw + 12, sy = fromY - 7;
+    el("path", { d: `M${sx},${sy} Q${toX},${sy} ${toX},${toY}`, fill: "none", stroke: c, "stroke-width": 2.5, "stroke-linecap": "round" }, svg);
+    const ang = Math.atan2(toY - sy, 0.0001), L = 12;
+    el("path", { d: `M${toX},${toY} L${toX - L * Math.cos(ang - 0.45)},${toY - L * Math.sin(ang - 0.45)} M${toX},${toY} L${toX - L * Math.cos(ang + 0.45)},${toY - L * Math.sin(ang + 0.45)}`, stroke: c, "stroke-width": 2.5, "stroke-linecap": "round", fill: "none" }, svg);
+  }
+
+  /* ---------- 1. 폭포 차트: 시작값에서 더하고 빼며 결과까지 ---------- */
+  function waterfall(spec, W) {
+    const H = spec.height || 430, P = { l: 30, r: 30, t: 40, b: 70 };
+    const svg = svgBox(W, H); const f = unitFmt(spec);
+    let run = 0; const bars = spec.steps.map((s) => {
+      if (s.type === "start" || s.type === "total") { const b = { ...s, from: 0, to: s.type === "total" ? run : s.value }; run = b.to; return b; }
+      const b = { ...s, from: run, to: run + s.value }; run = b.to; return b;
+    });
+    const max = niceMax(Math.max(...bars.map((b) => Math.max(b.from, b.to)))), plotH = H - P.t - P.b;
+    const bw = (W - P.l - P.r) / bars.length, y = (v) => P.t + plotH * (1 - v / max);
+    el("line", { x1: P.l, x2: W - P.r, y1: y(0), y2: y(0), stroke: css("--ink"), "stroke-width": 1.5 }, svg);
+    bars.forEach((b, i) => {
+      const x = P.l + i * bw + bw * 0.18, w = bw * 0.64, top = y(Math.max(b.from, b.to)), h = Math.max(2, Math.abs(y(b.from) - y(b.to)));
+      const col = b.type === "start" ? css("--muted") : b.type === "total" ? css("--accent") : b.value < 0 ? "#868e96" : css("--good");
+      el("rect", { x, y: top, width: w, height: h, rx: 4, fill: col }, svg);
+      if (i < bars.length - 1) el("line", { x1: x + w, x2: x + bw, y1: y(b.to), y2: y(b.to), stroke: css("--muted"), "stroke-dasharray": "4 4" }, svg);
+      const lab = (b.type === "start" || b.type === "total" ? "" : b.value > 0 ? "+" : "−") + f(Math.abs(b.type === "total" ? b.to : b.value));
+      txt(svg, x + w / 2, top - 10, lab, { "text-anchor": "middle", "font-size": 20, "font-weight": b.type === "total" ? 800 : 600, fill: b.type === "total" ? css("--accent") : css("--ink") });
+      String(b.label).split("\n").forEach((ln, k) => txt(svg, x + w / 2, H - P.b + 28 + k * 22, ln, { "text-anchor": "middle", "font-size": 17, fill: css("--sub") }));
+    });
+    return svg;
+  }
+
+  /* ---------- 2. 계단 선 그래프: 기준이 바뀌는 날짜별 값 ---------- */
+  function step(spec, W) {
+    const H = spec.height || 420, P = { l: 120, r: 40, t: 50, b: 60 };
+    const svg = svgBox(W, H); const f = unitFmt(spec); const pts = spec.points;
+    const vals = pts.map((p) => p.value), lo = spec.min ?? Math.min(...vals) * 0.9, hi = spec.max ?? Math.max(...vals) * 1.06;
+    const xw = (W - P.l - P.r) / pts.length, y = (v) => P.t + (H - P.t - P.b) * (1 - (v - lo) / (hi - lo));
+    for (let g = 0; g <= 4; g++) { const v = lo + ((hi - lo) * g) / 4; el("line", { x1: P.l, x2: W - P.r, y1: y(v), y2: y(v), stroke: css("--line") }, svg); txt(svg, P.l - 12, y(v) + 6, f(v), { "text-anchor": "end", "font-size": 15, fill: css("--sub") }); }
+    let d = "";
+    pts.forEach((p, i) => { const x0 = P.l + i * xw, x1 = x0 + xw; d += (i ? `L${x0},${y(p.value)}` : `M${x0},${y(p.value)}`) + `L${x1},${y(p.value)}`; });
+    el("path", { d, fill: "none", stroke: css("--accent2"), "stroke-width": 4, "stroke-linejoin": "round" }, svg);
+    pts.forEach((p, i) => {
+      const x0 = P.l + i * xw, last = i === pts.length - 1;
+      el("circle", { cx: x0 + 4, cy: y(p.value), r: 6, fill: last ? css("--accent") : css("--accent2") }, svg);
+      txt(svg, x0 + xw / 2, y(p.value) - 14, f(p.value), { "text-anchor": "middle", "font-size": 20, "font-weight": last ? 800 : 600, fill: last ? css("--accent") : css("--ink") });
+      txt(svg, x0 + 4, H - P.b + 30, p.label, { "font-size": 16, fill: css("--sub") });
+    });
+    if (spec.note) { // 처음 값과 마지막 값의 차이를 오른쪽 치수선으로
+      const a = pts.length - 1, xx = W - P.r - 14, y1 = y(pts[0].value), y2 = y(pts[a].value), c = css("--accent");
+      el("line", { x1: xx, x2: xx, y1, y2: y2 + 10, stroke: c, "stroke-width": 2.5, "stroke-dasharray": "6 5" }, svg);
+      el("path", { d: `M${xx - 8},${y2 + 18} L${xx},${y2 + 6} L${xx + 8},${y2 + 18}`, fill: "none", stroke: c, "stroke-width": 2.5 }, svg);
+      el("line", { x1: P.l, x2: xx + 8, y1, y2: y1, stroke: c, "stroke-width": 1.5, "stroke-dasharray": "3 5", opacity: 0.6 }, svg);
+      txt(svg, xx - 14, (y1 + y2) / 2 + 7, spec.note, { "text-anchor": "end", "font-size": 21, "font-weight": 800, fill: c });
+    }
+    return svg;
+  }
+
+  /* ---------- 3. 가로 막대 + 강조 + 차이 표시 ---------- */
+  function hbar(spec, W) {
+    const rows = spec.rows, rowH = 64, P = { l: spec.labelWidth || 250, r: 150, t: 20, b: 20 };
+    const H = P.t + P.b + rows.length * rowH + (spec.gap ? 40 : 0); const svg = svgBox(W, H); const f = unitFmt(spec);
+    const max = niceMax(Math.max(...rows.map((r) => r.value))), x = (v) => P.l + (W - P.l - P.r) * (v / max);
+    rows.forEach((r, i) => {
+      const yy = P.t + i * rowH;
+      el("rect", { x: P.l, y: yy + 12, width: Math.max(2, x(r.value) - P.l), height: rowH - 26, rx: 6, fill: r.highlight ? css("--accent") : css("--muted") }, svg);
+      txt(svg, P.l - 16, yy + rowH / 2 + 6, r.label, { "text-anchor": "end", "font-size": 20, "font-weight": r.highlight ? 800 : 500 });
+      txt(svg, x(r.value) + 12, yy + rowH / 2 + 7, f(r.value), { "font-size": 21, "font-weight": 800, fill: r.highlight ? css("--accent") : css("--ink") });
+    });
+    if (spec.gap) { // 두 막대 차이를 괄호로
+      const [a, b] = spec.gap.between, ya = P.t + a * rowH + rowH / 2, yb = P.t + b * rowH + rowH / 2, xa = x(rows[a].value), xb = x(rows[b].value);
+      const gx = Math.max(xa, xb) + 120 > W - 10 ? W - 20 : Math.max(xa, xb) + 120;
+      el("path", { d: `M${Math.min(xa, xb) + 4},${Math.min(ya, yb) + (xa < xb ? 0 : 0)} `, stroke: "none" }, svg);
+      el("line", { x1: Math.min(xa, xb), x2: Math.max(xa, xb), y1: yb + 26, y2: yb + 26, stroke: css("--accent"), "stroke-width": 2.5, "stroke-dasharray": "6 5" }, svg);
+      txt(svg, (xa + xb) / 2, yb + 52, spec.gap.label, { "text-anchor": "middle", "font-size": 19, "font-weight": 700, fill: css("--accent") });
+    }
+    return svg;
+  }
+
+  /* ---------- 4. 누적 면적(계단): 매달 쌓이는 잔액과 평균선 ---------- */
+  function stairArea(spec, W) {
+    const H = spec.height || 420, P = { l: 130, r: 40, t: 40, b: 56 }; const svg = svgBox(W, H); const f = unitFmt(spec);
+    const v = spec.values, max = niceMax(Math.max(...v)), bw = (W - P.l - P.r) / v.length, y = (n) => P.t + (H - P.t - P.b) * (1 - n / max);
+    for (let g = 0; g <= 4; g++) { const n = (max * g) / 4; el("line", { x1: P.l, x2: W - P.r, y1: y(n), y2: y(n), stroke: css("--line") }, svg); txt(svg, P.l - 12, y(n) + 6, f(n), { "text-anchor": "end", "font-size": 15, fill: css("--sub") }); }
+    v.forEach((n, i) => { el("rect", { x: P.l + i * bw + 1, y: y(n), width: bw - 2, height: y(0) - y(n), fill: css("--accent2"), opacity: 0.18 + 0.6 * (i / v.length) }, svg); txt(svg, P.l + i * bw + bw / 2, H - P.b + 26, spec.labels ? spec.labels[i] : String(i + 1), { "text-anchor": "middle", "font-size": 15, fill: css("--sub") }); });
+    if (spec.average != null) {
+      el("line", { x1: P.l, x2: W - P.r, y1: y(spec.average), y2: y(spec.average), stroke: css("--accent"), "stroke-width": 3, "stroke-dasharray": "10 6" }, svg);
+      txt(svg, W - P.r - 6, y(spec.average) - 12, spec.averageLabel || "평균 " + f(spec.average), { "text-anchor": "end", "font-size": 20, "font-weight": 800, fill: css("--accent"), stroke: css("--paper"), "stroke-width": 6, "paint-order": "stroke" });
+    }
+    if (spec.note) callout(svg, P.l + 20, P.t + 10, P.l + bw * 1.5, y(v[1]) - 12, spec.note);
+    return svg;
+  }
+
+  /* ---------- 5. 도넛: 구성 비율 ---------- */
+  function donut(spec, W) {
+    const H = spec.height || 400, cx = 220, cy = H / 2, R = 150, r = 92; const svg = svgBox(W, H);
+    const total = spec.parts.reduce((s, p) => s + p.value, 0); let a0 = -Math.PI / 2;
+    const cols = spec.colors || [css("--accent"), css("--accent2"), "#f08c00", css("--good"), css("--muted")];
+    spec.parts.forEach((p, i) => {
+      const a1 = a0 + (2 * Math.PI * p.value) / total, big = a1 - a0 > Math.PI ? 1 : 0, c = p.color || cols[i % cols.length];
+      const P1 = [cx + R * Math.cos(a0), cy + R * Math.sin(a0)], P2 = [cx + R * Math.cos(a1), cy + R * Math.sin(a1)], Q1 = [cx + r * Math.cos(a1), cy + r * Math.sin(a1)], Q2 = [cx + r * Math.cos(a0), cy + r * Math.sin(a0)];
+      el("path", { d: `M${P1} A${R},${R} 0 ${big} 1 ${P2} L${Q1} A${r},${r} 0 ${big} 0 ${Q2} Z`, fill: c, stroke: css("--paper"), "stroke-width": 3 }, svg);
+      const ly = 70 + i * 64; el("rect", { x: 430, y: ly - 18, width: 22, height: 22, rx: 5, fill: c }, svg);
+      txt(svg, 466, ly, p.label, { "font-size": 21, "font-weight": 700 });
+      txt(svg, 466, ly + 26, (p.note ? p.note + " · " : "") + Math.round((p.value / total) * 1000) / 10 + "%", { "font-size": 17, fill: css("--sub") });
+      a0 = a1;
+    });
+    txt(svg, cx, cy - 4, spec.centerTop || "", { "text-anchor": "middle", "font-size": 18, fill: css("--sub") });
+    txt(svg, cx, cy + 28, spec.centerValue || "", { "text-anchor": "middle", "font-size": 30, "font-weight": 800 });
+    return svg;
+  }
+
+  /* ---------- 6. 기울기(전후 비교) 그래프 ---------- */
+  function slope(spec, W) {
+    const H = spec.height || 440, P = { l: 260, r: 260, t: 60, b: 50 }; const svg = svgBox(W, H); const f = unitFmt(spec);
+    const all = spec.lines.flatMap((l) => [l.from, l.to]), lo = Math.min(...all), hi = Math.max(...all), y = (v) => P.t + (H - P.t - P.b) * (1 - (v - lo) / (hi - lo || 1));
+    txt(svg, P.l, P.t - 26, spec.fromLabel, { "text-anchor": "middle", "font-size": 19, "font-weight": 700, fill: css("--sub") });
+    txt(svg, W - P.r, P.t - 26, spec.toLabel, { "text-anchor": "middle", "font-size": 19, "font-weight": 700, fill: css("--sub") });
+    el("line", { x1: P.l, x2: P.l, y1: P.t - 10, y2: H - P.b + 10, stroke: css("--line"), "stroke-width": 2 }, svg);
+    el("line", { x1: W - P.r, x2: W - P.r, y1: P.t - 10, y2: H - P.b + 10, stroke: css("--line"), "stroke-width": 2 }, svg);
+    spec.lines.forEach((l) => {
+      const c = l.highlight ? css("--accent") : css("--muted"), sw = l.highlight ? 5 : 3;
+      el("line", { x1: P.l, y1: y(l.from), x2: W - P.r, y2: y(l.to), stroke: c, "stroke-width": sw, "stroke-linecap": "round" }, svg);
+      el("circle", { cx: P.l, cy: y(l.from), r: 7, fill: c }, svg); el("circle", { cx: W - P.r, cy: y(l.to), r: 7, fill: c }, svg);
+      txt(svg, P.l - 16, y(l.from) + 7, `${l.label}  ${f(l.from)}`, { "text-anchor": "end", "font-size": 19, "font-weight": l.highlight ? 800 : 500, fill: l.highlight ? css("--accent") : css("--ink") });
+      const diff = l.to - l.from;
+      txt(svg, W - P.r + 16, y(l.to) + 7, `${f(l.to)}  (${diff >= 0 ? "+" : "−"}${f(Math.abs(diff))})`, { "font-size": 19, "font-weight": l.highlight ? 800 : 500, fill: l.highlight ? css("--accent") : css("--ink") });
+    });
+    return svg;
+  }
+
+  /* ---------- 7. 주석 비교표 (HTML) ---------- */
+  function table(spec) {
+    const d = document.createElement("div");
+    const head = `<tr>${spec.columns.map((c, i) => `<th class="${i ? "num" : ""}">${esc(c)}</th>`).join("")}</tr>`;
+    const body = spec.rows.map((r) => `<tr class="${r.highlight ? "hl" : ""} ${r.total ? "total" : ""}">${r.cells.map((c, i) => {
+      const s = typeof c === "object" && c ? c : { v: c };
+      let inner = esc(s.v); if (s.circle) inner = `<span class="circle">${inner}</span>`;
+      return `<td class="${i ? "num" : ""} ${s.dim ? "dim" : ""}">${inner}${s.sub ? `<div style="font-size:15px;color:var(--sub);font-weight:400">${esc(s.sub)}</div>` : ""}</td>`; }).join("")}</tr>`).join("");
+    d.innerHTML = `<table class="kt">${head}${body}</table>` + (spec.notes ? `<div class="note-row">${spec.notes.map((n) => `<div class="sticky">${n}</div>`).join("")}</div>` : "");
+    return d;
+  }
+
+  /* ---------- 8. 계산 메모 (손계산 과정) ---------- */
+  function calc(spec) {
+    const d = document.createElement("div"); d.className = "calc";
+    d.innerHTML = spec.lines.map((l, i) => {
+      if (l === "---") return "<hr>";
+      const k = l.k || (l.step ? `${l.step}` : "");
+      return `<div class="ln"><span class="k">${esc(k)}</span><span class="eq">${esc(l.expr || "")}${l.result != null ? ` = <span class="res">${esc(l.result)}</span>` : ""}</span></div>${l.why ? `<div class="why">${esc(l.why)}</div>` : ""}`;
+    }).join("");
+    return d;
+  }
+
+  /* ---------- 9. 날짜 타임라인 ---------- */
+  function timeline(spec, W) {
+    const items = spec.items, H = spec.height || 300, P = { l: 70, r: 70 }; const svg = svgBox(W, H); const mid = H / 2;
+    el("line", { x1: P.l - 30, x2: W - P.r + 30, y1: mid, y2: mid, stroke: css("--ink"), "stroke-width": 3 }, svg);
+    const gx = (W - P.l - P.r) / Math.max(1, items.length - 1);
+    items.forEach((it, i) => {
+      const x = P.l + i * gx, up = i % 2 === 0, c = it.highlight ? css("--accent") : css("--accent2");
+      el("circle", { cx: x, cy: mid, r: it.highlight ? 13 : 9, fill: c, stroke: css("--paper"), "stroke-width": 3 }, svg);
+      el("line", { x1: x, x2: x, y1: mid + (up ? -16 : 16), y2: mid + (up ? -52 : 52), stroke: c, "stroke-width": 2 }, svg);
+      txt(svg, x, mid + (up ? -64 : 78), it.date, { "text-anchor": "middle", "font-size": 19, "font-weight": 800, fill: c });
+      String(it.text).split("\n").forEach((ln, k) => txt(svg, x, mid + (up ? -92 - (String(it.text).split("\n").length - 1 - k) * 22 : 104 + k * 22), ln, { "text-anchor": "middle", "font-size": 17, fill: css("--ink") }));
+    });
+    return svg;
+  }
+
+  const RENDER = { waterfall, step, hbar, stairArea, donut, slope, table, calc, timeline };
+
+  window.renderSpec = function (spec) {
+    const stage = document.getElementById("stage");
+    const W = spec.width || 1080;
+    stage.className = spec.theme ? "t-" + spec.theme : "";
+    stage.style.width = W + "px";
+    stage.innerHTML = "";
+    const frame = document.createElement("div"); frame.className = "frame"; stage.appendChild(frame);
+    if (spec.title) { const h = document.createElement("h1"); h.className = "title"; h.innerHTML = spec.titleHtml || esc(spec.title); frame.appendChild(h); }
+    if (spec.subtitle) { const p = document.createElement("p"); p.className = "subtitle"; p.innerHTML = esc(spec.subtitle); frame.appendChild(p); }
+    const fn = RENDER[spec.type]; if (!fn) throw new Error("모르는 type: " + spec.type);
+    frame.appendChild(fn(spec, W - 88));
+    if (spec.source) { const s = document.createElement("div"); s.className = "source"; s.innerHTML = spec.source; frame.appendChild(s); }
+    return stage;
+  };
+
+  const raw = new URLSearchParams(location.search).get("spec") || decodeURIComponent(location.hash.slice(1) || "");
+  if (raw) { try { window.renderSpec(JSON.parse(raw)); } catch (e) { document.getElementById("stage").textContent = "spec 오류: " + e.message; } }
+})();
+</script>
+</body>
+</html>
